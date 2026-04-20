@@ -1,0 +1,300 @@
+---
+name: notebooklm
+description: >
+  Read, query, and manage the user's Google NotebookLM notebooks from Claude
+  Code via a local browser-automation toolkit. Use this skill when the user
+  asks to list their notebooks, ask a question against a specific notebook's
+  sources, read or extract the content of a source (PDF/web page/YouTube
+  transcript), add a URL as a source, create a new notebook, or otherwise
+  interact with NotebookLM ("ask NotebookLM about X", "what does my <topic>
+  notebook say", "pull the transcript from source X", "add this link to my
+  <notebook>"). Trigger whenever the user mentions NotebookLM, their notebooks,
+  Google's research assistant, or asks for information that likely lives in
+  one of their existing notebooks rather than on the open web.
+---
+
+# NotebookLM Toolkit
+
+A local CLI toolkit installed at `{{PROJECT_PATH}}` that drives NotebookLM
+(https://notebooklm.google.com) via headless Chromium using a saved login
+session. It is **not** an API — every call spins up a browser, so it's
+slower than a REST endpoint (5-60s for read ops, up to several minutes for
+chat queries).
+
+You should use these scripts whenever the user's request touches their
+NotebookLM notebooks. Don't invent a different way to query NotebookLM and
+don't try to log in yourself — the session is already configured.
+
+## Setup state check
+
+Before the FIRST tool call in a session, verify the toolkit is usable:
+
+```bash
+ls "{{PROJECT_PATH}}/auth.json"
+```
+
+- If the file exists, you're good. Proceed.
+- If it's missing or `list_notebooks.py` returns `{"error": "auth_missing"}`,
+  the user must run `auth.py` manually. Tell them:
+  `python "{{PROJECT_PATH}}/auth.py"` and wait for them to say it's done.
+  **Do not attempt the login yourself.**
+
+## How to invoke every script
+
+Always use the project's venv interpreter (never the system `python3`):
+
+```
+PY="{{PYTHON_PATH}}"
+DIR="{{PROJECT_PATH}}"
+```
+
+All scripts emit **JSON on stdout** (except `get_source_content.py` when
+`--output` is omitted — that prints plain text). All errors go to stderr as
+JSON with `{"error": "...", "hint": "..."}` and a non-zero exit code.
+
+---
+
+### 1. `list_notebooks.py` — enumerate notebooks
+
+```bash
+"$PY" "$DIR/scripts/list_notebooks.py"                  # user's notebooks only
+"$PY" "$DIR/scripts/list_notebooks.py" --all            # + featured public ones
+"$PY" "$DIR/scripts/list_notebooks.py" --match "sales"  # title regex (case-insensitive)
+```
+
+Output:
+
+```json
+[
+  {
+    "id": "<uuid>",
+    "title": "...",
+    "source_count": 45,
+    "last_modified_text": "Jan 28, 2026",
+    "is_public": false,
+    "url": "https://notebooklm.google.com/notebook/<uuid>"
+  },
+  ...
+]
+```
+
+Use this FIRST whenever the user mentions a notebook by name but not by ID —
+find the UUID, then call downstream scripts with `--notebook-id`. If multiple
+notebooks match, ask the user to pick before proceeding.
+
+Timing: ~8-12s.
+
+---
+
+### 2. `list_sources.py` — enumerate sources in a notebook
+
+```bash
+"$PY" "$DIR/scripts/list_sources.py" --notebook-id <uuid>
+```
+
+Output:
+
+```json
+[
+  {"id": "<uuid>", "title": "...", "type": "markdown"},
+  {"id": "<uuid>", "title": "file.pdf", "type": "drive_pdf"},
+  ...
+]
+```
+
+`type` values seen: `markdown`, `drive_pdf`, `web` (URL source), `youtube`,
+plus other custom icons. Empty list `[]` means a notebook with zero sources.
+
+Timing: ~8-12s.
+
+---
+
+### 3. `query_notebook.py` — ask a question (THE flagship feature)
+
+```bash
+"$PY" "$DIR/scripts/query_notebook.py" \
+    --notebook-id <uuid> \
+    --question "What does this notebook say about topic X?" \
+    --timeout 180
+```
+
+Output:
+
+```json
+{
+  "question": "...",
+  "answer": "First point with a citation [1]. Second claim [2][3].",
+  "citations": [
+    {"marker": "1", "source_id": null},
+    {"marker": "2", "source_id": null},
+    {"marker": "3", "source_id": null}
+  ]
+}
+```
+
+- **Inline citations** are preserved as `[N]` in the answer.
+- `source_id` is currently always `null` (we don't reliably map citation
+  markers to source UUIDs; NotebookLM's chat DOM doesn't expose that).
+- Timing: 20s-2min depending on answer length. Default 180s timeout; raise
+  with `--timeout` for complex queries.
+
+**Workflow pattern** — "what does my X notebook say about Y":
+
+1. `list_notebooks.py --match "X"` → get UUID
+2. `query_notebook.py --notebook-id <uuid> --question "..."` → get answer
+3. Return the answer to the user, preserving `[N]` markers so they can
+   cross-reference in the UI.
+
+---
+
+### 4. `get_source_content.py` — extract full source text
+
+```bash
+"$PY" "$DIR/scripts/get_source_content.py" \
+    --notebook-id <uuid> --source-id <uuid> \
+    --output /tmp/source.txt
+
+# Or stream to stdout (no JSON wrapper):
+"$PY" "$DIR/scripts/get_source_content.py" \
+    --notebook-id <uuid> --source-id <uuid>
+```
+
+Output with `--output`:
+
+```json
+{"path": "...", "chars": 29984, "title": "...", "via": "structured"}
+```
+
+- `via`: `"structured"` = clean paragraphs from the doc viewer;
+  `"doc_inner"` = fallback to raw viewer innerText (may include chrome).
+- Web pages include navigation chrome ("Jump to content", menu items, etc.)
+  because that's what NotebookLM stored. PDFs and pasted text are cleaner.
+- For large sources, prefer `--output` to a file over stdout.
+
+Timing: ~10-20s.
+
+---
+
+### 5. `add_source.py` — add a URL as a source
+
+```bash
+"$PY" "$DIR/scripts/add_source.py" \
+    --notebook-id <uuid> --url https://example.com/article \
+    --timeout 120
+```
+
+Output:
+
+```json
+{"source_id": "<uuid>", "title": "...", "status": "added"}
+```
+
+- Only URLs (web pages + YouTube). For PDFs/audio/Drive, the user must use
+  the NotebookLM UI.
+- Ingestion can take 30-90s for large articles.
+
+---
+
+### 6. `create_notebook.py` — make a new empty notebook
+
+```bash
+"$PY" "$DIR/scripts/create_notebook.py" --title "New Notebook Title"
+```
+
+Output:
+
+```json
+{"id": "<uuid>", "title": "New Notebook Title", "url": "https://..."}
+```
+
+Creates the notebook, sets the title, and returns. Does not add sources.
+Follow up with `add_source.py` if the user wanted a pre-populated notebook.
+
+Timing: ~10-15s.
+
+---
+
+### 7. `auth.py` — one-time session login
+
+```bash
+"{{PYTHON_PATH}}" "{{PROJECT_PATH}}/auth.py"
+```
+
+Opens real Chrome, user logs in, user presses Enter in the terminal when
+the notebooks grid is visible. Writes `auth.json`. **You do not run this** —
+it requires human interaction.
+
+---
+
+## What you should NOT do
+
+- Don't share notebooks, modify share permissions, make notebooks public/
+  private, or touch any ACL setting. (Prohibited by safety rules; refuse.)
+- Don't delete notebooks, sources, or notes. (No delete scripts in the
+  toolkit. If the user asks, they must do it in the UI.)
+- Don't manage the user's Google One / NotebookLM PRO subscription.
+- Don't use the session to read Gmail, Drive, Calendar, or anything else.
+  The cookies would let you, but you should not. Scope stays on
+  `notebooklm.google.com`.
+- Don't re-run `auth.py` without being asked — it kills the current session
+  and requires the user to interact with a browser window.
+
+## Known limitations
+
+- **UI language**: scripts append `?hl=en` to force the English UI on every
+  navigation, so selectors key off English aria-labels. Turkish is kept as a
+  bilingual fallback.
+- **No real-time sync.** Each script invocation spins up a fresh browser.
+  If the user adds a source in their real browser, it's visible to the next
+  script call.
+- **Source count caps.** NotebookLM allows up to 300 sources per notebook
+  on the free tier.
+- **Unofficial automation.** No stable API contract. If a call fails
+  unexpectedly after working before, Google likely changed the DOM. Check
+  the repo README for selector update instructions.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `{"error": "auth_missing"}` | Tell user to run `"{{PYTHON_PATH}}" "{{PROJECT_PATH}}/auth.py"`, log in, and press Enter. |
+| `{"error": "not_logged_in"}` | Session expired. Same fix as above. |
+| Chat answer times out | Retry with `--timeout 300`. If still failing, break the question into smaller parts. |
+| `source_not_detected` in `add_source.py` | Source ingestion took longer than `--timeout`. Bump to `--timeout 240`. |
+
+## Typical workflows
+
+**"Ask my <notebook> about X"**
+```
+1. list_notebooks.py --match "<notebook>" → pick the match
+2. query_notebook.py --notebook-id <uuid> --question "<X>"
+3. Show answer verbatim (including [N] markers).
+```
+
+**"What's in my <notebook>?"**
+```
+1. list_notebooks.py --match "<notebook>"
+2. list_sources.py --notebook-id <uuid>
+3. Summarize: title list + source count.
+```
+
+**"Dump the content of source X in my <notebook>"**
+```
+1. list_notebooks.py --match "<notebook>"
+2. list_sources.py --notebook-id <uuid> → find matching source
+3. get_source_content.py --notebook-id <uuid> --source-id <uuid> --output /tmp/...
+4. Report path + char count.
+```
+
+**"Add this article to my <notebook>"**
+```
+1. list_notebooks.py --match "<notebook>"
+2. add_source.py --notebook-id <uuid> --url "<url>"
+3. Confirm with returned source_id + title.
+```
+
+## When in doubt
+
+If a user request is adjacent to NotebookLM but unclear (e.g., "summarize my
+research"), run `list_notebooks.py` first and ask which notebook they mean.
+Don't guess.

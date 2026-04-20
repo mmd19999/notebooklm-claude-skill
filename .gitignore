@@ -1,0 +1,24 @@
+# Secrets / session
+auth.json
+.env
+.chrome-profile/
+.login-done
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+
+# Playwright artifacts
+test-results/
+playwright-report/
+
+# Transcripts / outputs (user-generated)
+transcripts/
+*.transcript.txt
