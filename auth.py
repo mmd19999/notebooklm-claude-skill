@@ -2,16 +2,26 @@
 
 Launches your installed Google Chrome (not bundled Chromium) as a normal
 subprocess so Google's sign-in flow doesn't flag it as automation. Once
-you've logged in, press Enter in this terminal and the script saves your
-session to auth.json.
+you've logged in, the script saves your session to auth.json.
+
+Two completion modes:
+
+  (default) interactive -- you press Enter in this terminal.
+  --sentinel            -- the script waits for a file named .login-done
+                           to appear in the project directory. Useful when
+                           another process (e.g. a Claude Code session)
+                           orchestrates the login and can `touch` the
+                           sentinel file when you've confirmed login.
 
 Cross-platform: macOS, Linux, Windows.
 
 Usage:
-    python auth.py
+    python auth.py                # interactive
+    python auth.py --sentinel     # file-based signal
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import platform
@@ -28,8 +38,10 @@ from playwright.sync_api import sync_playwright
 PROJECT_DIR = Path(__file__).resolve().parent
 AUTH_FILE = PROJECT_DIR / "auth.json"
 PROFILE_DIR = PROJECT_DIR / ".chrome-profile"
+SENTINEL = PROJECT_DIR / ".login-done"
 CDP_PORT = 9222
 NOTEBOOKLM_URL = "https://notebooklm.google.com"
+SENTINEL_TIMEOUT_SECONDS = 1800  # 30 minutes
 
 
 def find_chrome() -> str | None:
@@ -89,7 +101,36 @@ def wait_for_cdp(port: int, timeout: float = 20.0) -> bool:
     return False
 
 
+def wait_for_sentinel(chrome_proc: subprocess.Popen) -> bool:
+    """Poll for .login-done file. Returns True when it appears."""
+    if SENTINEL.exists():
+        SENTINEL.unlink()  # clear any stale sentinel
+    start = time.time()
+    while not SENTINEL.exists():
+        if chrome_proc.poll() is not None:
+            print("Chrome exited before login completed.", file=sys.stderr)
+            return False
+        if time.time() - start > SENTINEL_TIMEOUT_SECONDS:
+            print("Timed out waiting for login sentinel.", file=sys.stderr)
+            return False
+        time.sleep(1.0)
+    try:
+        SENTINEL.unlink()
+    except FileNotFoundError:
+        pass
+    return True
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description="NotebookLM interactive login.")
+    parser.add_argument(
+        "--sentinel",
+        action="store_true",
+        help="Wait for a .login-done file instead of stdin Enter. Useful "
+             "when the script is orchestrated by another process.",
+    )
+    args = parser.parse_args()
+
     chrome = find_chrome()
     if not chrome:
         print(
@@ -122,19 +163,31 @@ def main() -> int:
             print("Chrome's DevTools port never came up.", file=sys.stderr)
             return 1
 
-        print(
-            "\nChrome is open at NotebookLM.\n"
-            "1. Log in with your Google account.\n"
-            "2. Wait until your notebooks grid is visible.\n"
-            "3. Come back here and press Enter.\n",
-            flush=True,
-        )
-
-        try:
-            input("Press Enter once logged in... ")
-        except (EOFError, KeyboardInterrupt):
-            print("Aborted.", file=sys.stderr)
-            return 1
+        if args.sentinel:
+            print(
+                "\nChrome is open at NotebookLM.\n"
+                "1. Log in with your Google account.\n"
+                "2. Wait until your notebooks grid is visible.\n"
+                f"3. Create the sentinel file: touch {SENTINEL}\n"
+                "   (If another tool is driving this install, it will create "
+                "the sentinel when you confirm login.)\n",
+                flush=True,
+            )
+            if not wait_for_sentinel(chrome_proc):
+                return 1
+        else:
+            print(
+                "\nChrome is open at NotebookLM.\n"
+                "1. Log in with your Google account.\n"
+                "2. Wait until your notebooks grid is visible.\n"
+                "3. Come back here and press Enter.\n",
+                flush=True,
+            )
+            try:
+                input("Press Enter once logged in... ")
+            except (EOFError, KeyboardInterrupt):
+                print("Aborted.", file=sys.stderr)
+                return 1
 
         with sync_playwright() as p:
             browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{CDP_PORT}")

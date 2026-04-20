@@ -14,7 +14,56 @@ real web UI with a persisted Chrome session you log in to once.
 > service automation, and in theory they could flag accounts. See the
 > [Risk section](#risk) before using your primary Google account.
 
-## Quickstart
+## Quickstart via Claude Code (recommended)
+
+If you have [Claude Code](https://www.claude.com/product/claude-code) installed,
+the fastest path is to let Claude do the install. Open Claude Code in the
+folder where you want the toolkit to live and paste this prompt:
+
+````
+Install https://github.com/mmd19999/notebooklm-claude-skill here so I can
+use my Google NotebookLM notebooks from Claude Code.
+
+Do everything end-to-end:
+
+1. `git clone` the repo into the current directory (so a
+   `notebooklm-claude-skill/` folder is created here). If that folder
+   already exists, `cd` into it and `git pull` instead.
+2. `cd` into the repo and run `python install.py` (on Windows try `py`
+   if `python` isn't on PATH). This creates the venv, installs
+   Playwright + Chromium, and writes the skill file to
+   `~/.claude/skills/notebooklm/SKILL.md`.
+3. Run `auth.py` in sentinel mode as a BACKGROUND task:
+     macOS/Linux: `.venv/bin/python auth.py --sentinel`
+     Windows:     `.venv\Scripts\python.exe auth.py --sentinel`
+   Chrome will open at notebooklm.google.com. Tell me to log in and
+   say "done" when I see my notebooks grid.
+4. When I say "done", create the sentinel file:
+     `touch notebooklm-claude-skill/.login-done`
+   (Windows: `type nul > notebooklm-claude-skill\.login-done`)
+   auth.py will save the session and exit.
+5. Verify by running
+     `.venv/bin/python scripts/list_notebooks.py`
+   and show me the first 5 notebook titles.
+
+Rules:
+- Do NOT try to log in to Google yourself — that's my job.
+- If anything fails (Python missing, Chrome in unusual path, firewall
+  blocking, etc.), investigate and fix the root cause. Don't loop on
+  the same failing command.
+- Never put auth.json, .chrome-profile, or .venv in a cloud-synced folder.
+
+Security note: this uses browser automation against my Google account.
+Before proceeding, remind me I should ideally use a dedicated Google
+account rather than my primary one. Pause briefly in case I want to
+switch accounts first.
+````
+
+Claude will handle OS differences, missing prereqs, and setup errors
+dynamically. After it finishes, mention NotebookLM in any future Claude
+Code session and the skill auto-triggers.
+
+## Quickstart (manual)
 
 Requirements:
 - **Python 3.10+** ([python.org](https://www.python.org/downloads/) — on Windows, tick "Add python.exe to PATH" in the installer)
