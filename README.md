@@ -17,7 +17,7 @@ real web UI with a persisted Chrome session you log in to once.
 ## Quickstart
 
 Requirements:
-- **Python 3.10+**
+- **Python 3.10+** ([python.org](https://www.python.org/downloads/) — on Windows, tick "Add python.exe to PATH" in the installer)
 - **Google Chrome** installed (used only for the one-time login)
 - **Claude Code** ([install](https://www.claude.com/product/claude-code))
 
@@ -47,6 +47,20 @@ the terminal.
 
 That's it. Open Claude Code anywhere on your machine and mention
 NotebookLM — the skill auto-triggers.
+
+### Windows notes
+
+- If `python install.py` says "not recognized", Python wasn't added to PATH.
+  Either reinstall Python with the PATH checkbox enabled, or invoke it as
+  `py install.py` (Windows' Python launcher).
+- If Chrome is installed to a non-standard location, set
+  `CHROME_PATH` to its `chrome.exe` before running `auth.py`:
+  ```powershell
+  $env:CHROME_PATH = "D:\Apps\Chrome\chrome.exe"
+  .venv\Scripts\python.exe auth.py
+  ```
+- The first time `auth.py` runs, Windows Firewall may prompt to allow
+  Chrome's DevTools port (127.0.0.1:9222). Allow for "Private networks".
 
 ## What it does
 
